@@ -336,6 +336,79 @@ class RosterControllerTest {
     }
 
     @Nested
+    @DisplayName("GIVEN client bypasses UI validation: aggregate invariants must hold on the server")
+    class AggregateInvariantTests {
+
+        private static final String AGENTS_URI = "/api/v1/rosters/" + TEST_ROSTER_ID + "/agents";
+
+        private void addAgent(String token, int slot, String playerId, String agentKey) {
+            var req = HttpRequest.POST(AGENTS_URI, new RosterController.AddAgentRequest(slot, playerId, agentKey))
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + token);
+            client.toBlocking().exchange(req, String.class);
+        }
+
+        private void lockRosterWithTwoAgents(String token) {
+            addAgent(token, 1, "p-001", "jett");
+            addAgent(token, 2, "p-002", "omen");
+            var lockReq = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/lock", "")
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + token);
+            client.toBlocking().exchange(lockReq);
+        }
+
+        private void assertConflict(HttpClientResponseException ex, String expectedCode) {
+            assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+            String body = ex.getResponse().getBody(String.class).orElse("");
+            assertTrue(body.contains("\"code\":\"" + expectedCode + "\""),
+                "Expected error code " + expectedCode + ", got: " + body);
+        }
+
+        @Test
+        @DisplayName("WHEN adding an agent to a LOCKED roster THEN 409 Conflict")
+        void testAddAgentToLockedRosterReturns409() throws Exception {
+            String token = authToken();
+            lockRosterWithTwoAgents(token);
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                () -> addAgent(token, 3, "p-003", "sage"));
+
+            assertConflict(ex, "ROSTER_NOT_IN_DRAFT");
+        }
+
+        @Test
+        @DisplayName("WHEN removing an agent from a LOCKED roster THEN 409 Conflict")
+        void testRemoveAgentFromLockedRosterReturns409() throws Exception {
+            String token = authToken();
+            lockRosterWithTwoAgents(token);
+
+            var removeReq = HttpRequest.DELETE(AGENTS_URI + "/jett")
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + token);
+            var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(removeReq, String.class));
+
+            assertConflict(ex, "ROSTER_NOT_IN_DRAFT");
+        }
+
+        @Test
+        @DisplayName("WHEN adding a 6th agent to a full DRAFT roster THEN 409 Conflict")
+        void testAddSixthAgentReturns409() throws Exception {
+            String token = authToken();
+            addAgent(token, 1, "p-001", "jett");
+            addAgent(token, 2, "p-002", "omen");
+            addAgent(token, 3, "p-003", "sova");
+            addAgent(token, 4, "p-004", "fade");
+            addAgent(token, 5, "p-005", "deadlock");
+
+            var ex = assertThrows(HttpClientResponseException.class,
+                () -> addAgent(token, 5, "p-006", "sage"));
+
+            assertConflict(ex, "ROSTER_FULL");
+        }
+    }
+
+    @Nested
     @DisplayName("GIVEN HATEOAS contract: UI must render controls only from server _links")
     class HalLinksContract {
 
