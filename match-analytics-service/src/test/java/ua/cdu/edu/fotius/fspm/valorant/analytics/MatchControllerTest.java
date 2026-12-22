@@ -182,6 +182,46 @@ class MatchControllerTest {
     }
 
     @Test
+    @DisplayName("GIVEN DB rejects the match WHEN submitted THEN 500 and roster is unarchived (compensation)")
+    void testMatchSubmissionDbFailureUnarchivesRoster() {
+        Mockito.when(rankCalculatorClient.calculateRating(any()))
+                .thenReturn(new RankCalculatorClient.RankCalculationResponse(25, "PROMOTED"));
+        Mockito.when(rosterServiceClient.getRoster(anyString(), anyString()))
+                .thenReturn(new RosterServiceClient.RosterResponse("r-101", "p-001", "Ascent", "LOCKED", null, null));
+
+        // map_name is VARCHAR(30), so a longer value makes the real INSERT fail
+        String tooLongMapName = "x".repeat(31);
+        var reqPayload = new MatchController.MatchSubmissionRequest("r-101", "p-001", tooLongMapName, true, 5, 22, 12, 5,
+                310, false);
+        var req = HttpRequest.POST("/api/v1/matches/submit", reqPayload)
+            .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
+        var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, ex.getStatus());
+        Mockito.verify(rosterServiceClient).unarchiveRoster("r-101", "Bearer jwt-token-for-ProGamer#EUW");
+    }
+
+    @Test
+    @DisplayName("GIVEN negative kills WHEN match submitted THEN 400 and roster is not archived")
+    void testMatchSubmissionInvalidStatsReturns400() {
+        Mockito.when(rankCalculatorClient.calculateRating(any()))
+                .thenReturn(new RankCalculatorClient.RankCalculationResponse(25, "PROMOTED"));
+        Mockito.when(rosterServiceClient.getRoster(anyString(), anyString()))
+                .thenReturn(new RosterServiceClient.RosterResponse("r-101", "p-001", "Ascent", "LOCKED", null, null));
+
+        var reqPayload = new MatchController.MatchSubmissionRequest("r-101", "p-001", "Ascent", true, 5, -1, 12, 5, 310,
+                false);
+        var req = HttpRequest.POST("/api/v1/matches/submit", reqPayload)
+            .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
+        var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
+
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+        Mockito.verify(rosterServiceClient, Mockito.never()).archiveRoster(anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("GIVEN match history WHEN requested THEN returns list of past matches")
     void testMatchHistoryReturnsList() {
         var req = HttpRequest.GET("/api/v1/matches/history/p-001");
