@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { renderRosterUI, isValidMatchResult, resolveHalUrl } from './main.js';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { loadRoster, renderRosterUI, isValidMatchResult, resolveHalUrl } from './main.js';
 
 describe('HATEOAS UI Contract Tests (ua.cdu.edu.fotius.fspm.valorant)', () => {
     beforeEach(() => {
@@ -131,5 +131,103 @@ describe('resolveHalUrl (follow links, never rebuild routes)', () => {
         const out = resolveHalUrl('/api/v1/rosters/r-101/lock');
         expect(out.endsWith('/api/v1/rosters/r-101/lock')).toBe(true);
         expect(out).not.toBe('/api/v1/rosters/r-101/lock'); // something was prefixed
+    });
+});
+
+describe('Captain transfer (follows _links.transfer_captain)', () => {
+    const rosterSeenByCaptain = {
+        id: 'r-101', captainId: 'p-001', mapName: 'Ascent', status: 'DRAFT',
+        members: [
+            { slot: 1, playerId: 'p-001', agentKey: 'jett', roleType: 'CAPTAIN' },
+            { slot: 2, playerId: 'p-002', agentKey: 'omen', roleType: 'PLAYER' }
+        ],
+        _links: { transfer_captain: { href: '/api/v1/rosters/r-101/captain', method: 'PUT' } }
+    };
+    const rosterAfterTransfer = { ...rosterSeenByCaptain, captainId: 'p-002', _links: {} };
+
+    const jsonResponse = (status, body) => new Response(JSON.stringify(body), { status });
+    const transferButton = (playerId) => document.querySelector(`[data-transfer-to="${playerId}"]`);
+
+    beforeEach(() => {
+        document.body.innerHTML = `
+            <div id="roster-header"></div>
+            <div id="agents-grid"></div>
+            <div id="hateoas-actions"></div>
+        `;
+        localStorage.setItem('jwt_token', 'jwt-token-for-ProGamer#EUW');
+        vi.stubGlobal('fetch', vi.fn());
+        vi.stubGlobal('alert', vi.fn());
+    });
+
+    afterEach(() => {
+        localStorage.clear();
+        vi.unstubAllGlobals();
+    });
+
+    it('GIVEN transfer_captain link THEN offers the role to other members only', () => {
+        renderRosterUI(rosterSeenByCaptain);
+        expect(transferButton('p-002')).not.toBeNull();
+        expect(transferButton('p-001')).toBeNull();
+    });
+
+    it('GIVEN no transfer_captain link THEN renders no transfer buttons', () => {
+        renderRosterUI(rosterAfterTransfer);
+        expect(document.querySelector('[data-transfer-to]')).toBeNull();
+    });
+
+    it('GIVEN 200 OK THEN sends PUT to the link and re-reads the roster', async () => {
+        fetch.mockResolvedValueOnce(jsonResponse(200, rosterSeenByCaptain));
+        await loadRoster();
+        fetch.mockResolvedValueOnce(new Response(null, { status: 200 }));
+        fetch.mockResolvedValueOnce(jsonResponse(200, rosterAfterTransfer));
+
+        transferButton('p-002').click();
+        await vi.waitFor(() => expect(transferButton('p-002')).toBeNull());
+
+        const [url, options] = fetch.mock.calls[1];
+        expect(url).toBe(resolveHalUrl('/api/v1/rosters/r-101/captain'));
+        expect(options.method).toBe('PUT');
+        expect(options.headers['X-Player-Id']).toBe('p-001');
+        expect(JSON.parse(options.body)).toEqual({ newCaptainId: 'p-002' });
+        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(alert).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [400, 'newCaptainId must differ from the current captain ID'],
+        [403, 'Only roster captain (p-003) can perform this action'],
+        [409, 'Cannot transfer captain when roster status is LOCKED']
+    ])('GIVEN %i from the API THEN shows the server message and keeps the roster', async (status, message) => {
+        fetch.mockResolvedValueOnce(jsonResponse(200, rosterSeenByCaptain));
+        await loadRoster();
+        fetch.mockResolvedValueOnce(jsonResponse(status, { code: 'ANY_CODE', message }));
+
+        transferButton('p-002').click();
+        await vi.waitFor(() => expect(alert).toHaveBeenCalledWith(expect.stringContaining(message)));
+
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(transferButton('p-002')).not.toBeNull();
+    });
+});
+
+describe('Cloud pre-warm', () => {
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+    });
+
+    it('GIVEN cloud service URLs THEN calls /api/v1/health of both services', async () => {
+        vi.stubEnv('VITE_ROSTER_SERVICE_URL', 'https://roster.example');
+        vi.stubEnv('VITE_ANALYTICS_SERVICE_URL', 'https://analytics.example');
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null)));
+        vi.resetModules();
+        const { prewarmCloudServices } = await import('./main.js');
+
+        prewarmCloudServices();
+
+        expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+            'https://roster.example/api/v1/health',
+            'https://analytics.example/api/v1/health'
+        ]);
     });
 });
