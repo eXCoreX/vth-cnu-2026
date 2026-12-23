@@ -409,6 +409,98 @@ class RosterControllerTest {
     }
 
     @Nested
+    @DisplayName("GIVEN captain transfer request that must be rejected")
+    class TransferCaptainErrorTests {
+
+        private HttpRequest<?> transferRequest(String token, String actorId, String newCaptainId) {
+            return HttpRequest.PUT("/api/v1/rosters/" + TEST_ROSTER_ID + "/captain",
+                    new RosterController.TransferCaptainRequest(newCaptainId))
+                .header("X-Player-Id", actorId)
+                .header("Authorization", "Bearer " + token);
+        }
+
+        private void addTwoMembers(String token) {
+            for (int slot = 1; slot <= 2; slot++) {
+                var addReq = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/agents",
+                        new RosterController.AddAgentRequest(slot, "p-00" + slot, slot == 1 ? "jett" : "omen"))
+                    .header("X-Player-Id", "p-001")
+                    .header("Authorization", "Bearer " + token);
+                client.toBlocking().exchange(addReq, String.class);
+            }
+        }
+
+        private void changeStatus(String token, String action) {
+            var req = HttpRequest.POST("/api/v1/rosters/" + TEST_ROSTER_ID + "/" + action, "")
+                .header("X-Player-Id", "p-001")
+                .header("Authorization", "Bearer " + token);
+            client.toBlocking().exchange(req);
+        }
+
+        // The whole body is compared, so any extra field (e.g. a stack trace) fails the test
+        private void assertRejected(HttpRequest<?> request, HttpStatus status, String code, String message) {
+            var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(request, String.class));
+            assertEquals(status, ex.getStatus());
+            assertEquals("{\"code\":\"" + code + "\",\"message\":\"" + message + "\"}",
+                ex.getResponse().getBody(String.class).orElse(""));
+        }
+
+        @Test
+        @DisplayName("WHEN requested by a non-captain THEN 403 Forbidden")
+        void testTransferByNonCaptainReturns403() throws Exception {
+            String token = authToken();
+            addTwoMembers(token);
+            assertRejected(transferRequest(token, "p-002", "p-001"), HttpStatus.FORBIDDEN,
+                "FORBIDDEN_NOT_CAPTAIN", "Only roster captain (p-001) can perform this action");
+        }
+
+        @Test
+        @DisplayName("WHEN new captain is not in the roster THEN 404 Not Found")
+        void testTransferToNonMemberReturns404() throws Exception {
+            String token = authToken();
+            addTwoMembers(token);
+            assertRejected(transferRequest(token, "p-001", "p-003"), HttpStatus.NOT_FOUND,
+                "NOT_FOUND_MEMBER", "New captain must be a current member of the roster");
+        }
+
+        @Test
+        @DisplayName("WHEN new captain does not exist THEN 404 Not Found")
+        void testTransferToUnknownPlayerReturns404() throws Exception {
+            String token = authToken();
+            addTwoMembers(token);
+            assertRejected(transferRequest(token, "p-001", "p-999"), HttpStatus.NOT_FOUND,
+                "NOT_FOUND_MEMBER", "New captain must be a current member of the roster");
+        }
+
+        @Test
+        @DisplayName("WHEN newCaptainId is blank THEN 400 Bad Request with ErrorDto")
+        void testTransferToBlankIdReturns400() throws Exception {
+            assertRejected(transferRequest(authToken(), "p-001", " "), HttpStatus.BAD_REQUEST,
+                "VALIDATION_ERROR", "newCaptainId is required");
+        }
+
+        @Test
+        @DisplayName("WHEN roster is LOCKED THEN 409 Conflict")
+        void testTransferInLockedRosterReturns409() throws Exception {
+            String token = authToken();
+            addTwoMembers(token);
+            changeStatus(token, "lock");
+            assertRejected(transferRequest(token, "p-001", "p-002"), HttpStatus.CONFLICT,
+                "ROSTER_NOT_IN_DRAFT", "Cannot transfer captain when roster status is LOCKED");
+        }
+
+        @Test
+        @DisplayName("WHEN roster is ARCHIVED THEN 409 Conflict")
+        void testTransferInArchivedRosterReturns409() throws Exception {
+            String token = authToken();
+            addTwoMembers(token);
+            changeStatus(token, "archive");
+            assertRejected(transferRequest(token, "p-001", "p-002"), HttpStatus.CONFLICT,
+                "ROSTER_NOT_IN_DRAFT", "Cannot transfer captain when roster status is ARCHIVED");
+        }
+    }
+
+    @Nested
     @DisplayName("GIVEN HATEOAS contract: UI must render controls only from server _links")
     class HalLinksContract {
 
