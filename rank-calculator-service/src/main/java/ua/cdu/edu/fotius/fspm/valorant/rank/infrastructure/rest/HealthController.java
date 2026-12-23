@@ -1,0 +1,17 @@
+package ua.cdu.edu.fotius.fspm.valorant.rank.infrastructure.rest;
+
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.annotation.Controller;
+import io.micronaut.http.annotation.Get;
+import io.micronaut.serde.annotation.Serdeable;
+
+@Controller("/api/v1/health")
+public class HealthController {
+
+    @Serdeable public record HealthDto(String status) {}
+
+    @Get
+    public HttpResponse<HealthDto> health() {
+        return HttpResponse.ok(new HealthDto("UP"));
+    }
+}
